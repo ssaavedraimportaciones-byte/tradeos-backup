@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft, MapPin, Calendar, Copy, ExternalLink,
-  Upload, AlertTriangle, ChevronDown, Pencil, Trash2,
+  AlertTriangle, ChevronDown, Pencil, Trash2,
 } from 'lucide-react'
 import { useShipment } from '../hooks/useShipments'
 import { useDocuments } from '../hooks/useDocuments'
@@ -11,8 +11,7 @@ import { detectShipmentAlerts } from '../services/alertService'
 import ShipmentTimeline from '../components/shipments/ShipmentTimeline'
 import ShipmentForm from '../components/shipments/ShipmentForm'
 import StatusBadge from '../components/shipments/StatusBadge'
-import DocumentList from '../components/documents/DocumentList'
-import DocumentUpload from '../components/documents/DocumentUpload'
+import DocumentsSection from '../components/tower/DocumentsSection'
 import CommentFeed from '../components/comments/CommentFeed'
 import CommentForm from '../components/comments/CommentForm'
 import Modal from '../components/ui/Modal'
@@ -27,10 +26,9 @@ export default function ShipmentDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
   const { shipment, loading, updateStatus, updateShipment, deleteShipment } = useShipment(id)
-  const { documents, loading: docsLoading, uploading, uploadDocument, deleteDocument, getSignedUrl } = useDocuments(id)
+  const { documents } = useDocuments(id)
   const { comments, loading: commentsLoading, addComment } = useComments(id)
 
-  const [showUpload, setShowUpload] = useState(false)
   const [showEdit, setShowEdit] = useState(false)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [updatingStatus, setUpdatingStatus] = useState(false)
@@ -46,19 +44,6 @@ export default function ShipmentDetail() {
     setUpdatingStatus(true)
     await updateStatus(newStatus)
     setUpdatingStatus(false)
-  }
-
-  const handleUpload = async (file, docType) => {
-    await uploadDocument(file, docType)
-    setShowUpload(false)
-  }
-
-  const handleDownload = async (doc) => {
-    if (doc.file_path) {
-      const { url, error } = await getSignedUrl(doc.file_path)
-      if (url) window.open(url, '_blank')
-      else alert('Error al obtener el link: ' + (error?.message || ''))
-    }
   }
 
   const handleEdit = async (formData) => {
@@ -222,18 +207,7 @@ export default function ShipmentDetail() {
       <div className="grid gap-4 lg:grid-cols-2">
         {/* Documentos */}
         <div className="bg-white border border-slate-200 rounded-2xl p-5">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="text-sm font-semibold text-slate-900">Documentos</h2>
-            <Button size="sm" variant="secondary" onClick={() => setShowUpload(true)}>
-              <Upload size={14} /> Subir
-            </Button>
-          </div>
-          <DocumentList
-            documents={documents}
-            loading={docsLoading}
-            onDelete={deleteDocument}
-            onDownload={handleDownload}
-          />
+          <DocumentsSection shipmentId={id} />
         </div>
 
         {/* Actividad */}
@@ -277,10 +251,6 @@ export default function ShipmentDetail() {
         </div>
       </Modal>
 
-      {/* Modal: Upload documento */}
-      <Modal open={showUpload} onClose={() => setShowUpload(false)} title="Subir Documento">
-        <DocumentUpload onUpload={handleUpload} uploading={uploading} />
-      </Modal>
     </div>
   )
 }

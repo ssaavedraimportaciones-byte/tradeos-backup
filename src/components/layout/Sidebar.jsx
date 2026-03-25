@@ -7,6 +7,7 @@ import {
   LogOut,
   Ship,
   X,
+  Radio,
 } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { cn } from '../../lib/utils'
@@ -14,6 +15,7 @@ import { cn } from '../../lib/utils'
 const NAV_ITEMS = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/shipments', icon: Package,         label: 'Embarques' },
+  { to: '/tower',     icon: Radio,           label: 'Control Tower' },
   { to: '/clients',   icon: Building2,       label: 'Clientes' },
   { to: '/settings',  icon: Settings,        label: 'Configuración' },
 ]

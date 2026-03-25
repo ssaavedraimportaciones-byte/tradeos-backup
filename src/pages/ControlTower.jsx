@@ -1,16 +1,97 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import {
-  Search, Plus, Ship, Plane, LogOut, X, ChevronDown,
-  AlertTriangle, CheckCircle, Clock,
+  Search, Plus, Ship, Plane, LogOut, X,
+  Download, Upload, FileSpreadsheet, LayoutDashboard,
 } from 'lucide-react'
+import * as XLSX from 'xlsx'
 import { useShipments } from '../hooks/useShipments'
 import { useAllDocuments } from '../hooks/useDocuments'
 import { useAuth } from '../context/AuthContext'
 import { computeShipmentStatus } from '../services/alertEngine'
-import { formatDate, STATUS_LABELS, TRANSPORT_MODE_LABELS } from '../lib/utils'
+import { formatDate, STATUS_LABELS, TYPE_LABELS, TRANSPORT_MODE_LABELS, TRANSPORT_MODE_ICONS } from '../lib/utils'
 import SidePanel from '../components/tower/SidePanel'
 import Spinner from '../components/ui/Spinner'
 import Modal from '../components/ui/Modal'
+
+/* ── Parseo de valores del Excel ─────────────────────── */
+const parseType = (v = '') => {
+  const s = String(v).toLowerCase().trim()
+  if (s.includes('export')) return 'export'
+  return 'import'
+}
+const parseMode = (v = '') => {
+  const s = String(v).toLowerCase().trim()
+  if (s.includes('aer') || s.includes('air')) return 'air'
+  if (s.includes('terr') || s.includes('land') || s.includes('road')) return 'land'
+  return 'sea'
+}
+const parseStatus = (v = '') => {
+  const s = String(v).toLowerCase().trim()
+  if (s.includes('tr\u00e1nsito') || s.includes('transit')) return 'in_transit'
+  if (s.includes('aduana') || s.includes('custom')) return 'customs'
+  if (s.includes('entregado') || s.includes('delivered')) return 'delivered'
+  return 'created'
+}
+const parseDate = (v) => {
+  if (!v) return ''
+  if (typeof v === 'number') {
+    const d = XLSX.SSF.parse_date_code(v)
+    return `${d.y}-${String(d.m).padStart(2,'0')}-${String(d.d).padStart(2,'0')}`
+  }
+  const s = String(v).trim()
+  if (!s) return ''
+  const dm = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/)
+  if (dm) return `${dm[3]}-${dm[2].padStart(2,'0')}-${dm[1].padStart(2,'0')}`
+  const ym = s.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/)
+  if (ym) return `${ym[1]}-${ym[2].padStart(2,'0')}-${ym[3].padStart(2,'0')}`
+  return ''
+}
+function normalizeRow(row) {
+  const get = (keys) => {
+    for (const k of Object.keys(row)) {
+      const kl = k.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      for (const key of keys) { if (kl.includes(key)) return row[k] }
+    }
+    return ''
+  }
+  return {
+    client_name:    String(get(['cliente','client','empresa','company','razon']) || '').trim(),
+    origin:         String(get(['origen','origin','procedencia','from']) || '').trim(),
+    destination:    String(get(['destino','destination','to','para']) || '').trim(),
+    type:           parseType(get(['operacion','operation','tipo'])),
+    transport_mode: parseMode(get(['modalidad','modal','modo','via','mode'])),
+    estimated_date: parseDate(get(['eta','fecha estimada','estimated','llegada','arrival','fecha'])),
+    status:         parseStatus(get(['estado','status'])),
+    mbl:            String(get(['mbl','master']) || '').trim(),
+    hbl:            String(get(['hbl','house','awb']) || '').trim(),
+  }
+}
+function downloadTemplate() {
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Cliente','Origen','Destino','Operacion','Modalidad','ETA','Estado','MBL','HBL'],
+    ['Importaciones del Sur','Shanghai','Santiago','Importacion','Maritimo','2025-08-15','En Tránsito','MAEU123456','HBL001'],
+  ])
+  ws['!cols'] = Array(9).fill({ wch: 22 })
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Embarques')
+  XLSX.writeFile(wb, 'plantilla-embarques.xlsx')
+}
+function exportToExcel(shipments) {
+  const headers = ['Cliente','Origen','Destino','Operación','Modalidad','Estado','ETA','MBL','HBL']
+  const rows = shipments.map(s => [
+    s.client_name, s.origin, s.destination,
+    TYPE_LABELS[s.type] || s.type,
+    TRANSPORT_MODE_LABELS[s.transport_mode] || 'Marítimo',
+    STATUS_LABELS[s.status] || s.status,
+    s.estimated_date || '', s.mbl || '', s.hbl || '',
+  ])
+  const ws = XLSX.utils.aoa_to_sheet([headers, ...rows])
+  ws['!cols'] = Array(9).fill({ wch: 22 })
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, ws, 'Embarques')
+  XLSX.writeFile(wb, `embarques-${new Date().toISOString().split('T')[0]}.xlsx`)
+}
 
 const COLOR_DOT = {
   red: 'bg-red-500',
@@ -26,7 +107,7 @@ const COLOR_ROW = {
 
 export default function ControlTower() {
   const { user, signOut } = useAuth()
-  const { shipments, loading, createShipment, updateShipment, updateStatus, deleteShipment, refetch } = useShipments()
+  const { shipments, loading, createShipment, bulkCreateShipments, updateShipment, updateStatus, deleteShipment, refetch } = useShipments()
   const { docsByShipment, refetch: refetchDocs } = useAllDocuments()
 
   const [selectedId, setSelectedId] = useState(null)
@@ -38,6 +119,13 @@ export default function ControlTower() {
     transport_mode: 'sea', mbl: '', hbl: '', estimated_date: '', payment_status: 'pending',
   })
   const [creating, setCreating] = useState(false)
+
+  // Excel import
+  const fileRef = useRef(null)
+  const [importPreview, setImportPreview] = useState(null)
+  const [importErrors, setImportErrors] = useState([])
+  const [importing, setImporting] = useState(false)
+  const [showImportModal, setShowImportModal] = useState(false)
 
   // Compute statuses
   const shipmentsWithStatus = useMemo(() => {
@@ -103,6 +191,44 @@ export default function ControlTower() {
     refetchDocs()
   }
 
+  const handleFileChange = (e) => {
+    const file = e.target.files[0]
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = (ev) => {
+      try {
+        const wb = XLSX.read(ev.target.result, { type: 'binary', cellDates: false })
+        const ws = wb.Sheets[wb.SheetNames[0]]
+        const raw = XLSX.utils.sheet_to_json(ws, { defval: '' })
+        const rows = raw.map(normalizeRow).filter(r => r.client_name)
+        const errs = rows
+          .map((r, i) => (!r.origin || !r.destination) ? `Fila ${i + 2}: falta Origen o Destino` : null)
+          .filter(Boolean)
+        setImportErrors(errs)
+        setImportPreview(rows)
+        setShowImportModal(true)
+      } catch {
+        alert('No se pudo leer el archivo. Usa .xlsx, .xls o .csv')
+      }
+    }
+    reader.readAsBinaryString(file)
+    e.target.value = ''
+  }
+
+  const handleBulkImport = async () => {
+    if (!importPreview?.length) return
+    setImporting(true)
+    const valid = importPreview.filter(r => r.client_name && r.origin && r.destination)
+    const { results, errors } = await bulkCreateShipments(valid)
+    setImporting(false)
+    setShowImportModal(false)
+    setImportPreview(null)
+    refetchDocs()
+    if (errors.length > 0) alert(`✅ ${results.length} importados. ⚠️ ${errors.length} con error.`)
+  }
+
+  const closeImport = () => { setShowImportModal(false); setImportPreview(null); setImportErrors([]) }
+
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -121,6 +247,9 @@ export default function ControlTower() {
           </div>
           <span className="text-sm font-bold text-slate-900">TradeOS</span>
           <span className="text-xs text-slate-400 hidden sm:inline">Control Tower</span>
+          <Link to="/dashboard" className="ml-1 text-slate-400 hover:text-slate-600 p-1 rounded-md hover:bg-slate-100" title="Volver al app">
+            <LayoutDashboard size={14} />
+          </Link>
         </div>
 
         {/* Stats pills */}
@@ -157,6 +286,16 @@ export default function ControlTower() {
             className="w-full text-sm pl-8 pr-3 py-1.5 border border-slate-200 rounded-lg bg-slate-50 focus:bg-white focus:ring-1 focus:ring-blue-300 outline-none"
           />
         </div>
+
+        <button onClick={() => exportToExcel(filtered)}
+          className="flex items-center gap-1.5 text-sm font-medium border border-slate-200 bg-white text-slate-600 px-3 py-1.5 rounded-lg hover:bg-slate-50 transition-colors hidden sm:flex">
+          <Download size={15} /> Excel
+        </button>
+        <button onClick={() => fileRef.current?.click()}
+          className="flex items-center gap-1.5 text-sm font-medium border border-slate-200 bg-white text-slate-600 px-3 py-1.5 rounded-lg hover:bg-slate-50 transition-colors hidden sm:flex">
+          <Upload size={15} /> Importar
+        </button>
+        <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" className="hidden" onChange={handleFileChange} />
 
         <button onClick={() => setShowNew(true)}
           className="flex items-center gap-1.5 text-sm font-medium bg-blue-600 text-white px-3 py-1.5 rounded-lg hover:bg-blue-700 transition-colors">
@@ -310,6 +449,77 @@ export default function ControlTower() {
             {creating ? 'Creando...' : 'Crear Embarque'}
           </button>
         </div>
+      </Modal>
+
+      {/* Import Excel Modal */}
+      <Modal open={showImportModal} onClose={closeImport} title="Importar desde Excel">
+        {importPreview && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 text-sm">
+              <FileSpreadsheet size={18} className="text-green-600" />
+              <span className="font-medium text-slate-700">
+                {importPreview.length} embarque{importPreview.length !== 1 ? 's' : ''} detectado{importPreview.length !== 1 ? 's' : ''}
+              </span>
+            </div>
+
+            {importErrors.length > 0 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 space-y-1">
+                {importErrors.map((e, i) => (
+                  <p key={i} className="text-xs text-amber-700">{e}</p>
+                ))}
+              </div>
+            )}
+
+            <div className="border border-slate-200 rounded-lg overflow-hidden max-h-56 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 sticky top-0">
+                  <tr>
+                    {['Cliente','Origen','Destino','Modo','ETA','MBL'].map(h => (
+                      <th key={h} className="text-left px-3 py-2 text-slate-500 font-semibold whitespace-nowrap">{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {importPreview.map((r, i) => (
+                    <tr key={i} className={!r.origin || !r.destination ? 'bg-red-50' : ''}>
+                      <td className="px-3 py-1.5 font-medium text-slate-800">{r.client_name || '—'}</td>
+                      <td className="px-3 py-1.5 text-slate-500">{r.origin || <span className="text-red-500">falta</span>}</td>
+                      <td className="px-3 py-1.5 text-slate-500">{r.destination || <span className="text-red-500">falta</span>}</td>
+                      <td className="px-3 py-1.5 text-slate-500">
+                        {r.transport_mode === 'air' ? '✈️' : '🚢'} {TRANSPORT_MODE_LABELS[r.transport_mode]}
+                      </td>
+                      <td className="px-3 py-1.5 text-slate-500">{r.estimated_date || '—'}</td>
+                      <td className="px-3 py-1.5 text-slate-400 font-mono">{r.mbl || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <p className="text-xs text-slate-400">
+              Columnas reconocidas: Cliente, Origen, Destino, ETA, Modalidad, Estado, MBL, HBL.
+            </p>
+
+            <div className="flex gap-2">
+              <button
+                onClick={handleBulkImport}
+                disabled={importing || importPreview.filter(r => r.client_name && r.origin && r.destination).length === 0}
+                className="flex-1 text-sm bg-blue-600 text-white py-2 rounded-lg font-medium hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                {importing ? 'Importando...' : `Importar ${importPreview.filter(r => r.client_name && r.origin && r.destination).length} embarques`}
+              </button>
+              <button onClick={closeImport}
+                className="text-sm border border-slate-200 text-slate-600 px-4 py-2 rounded-lg hover:bg-slate-50 transition-colors">
+                Cancelar
+              </button>
+            </div>
+
+            <button onClick={downloadTemplate}
+              className="text-xs text-blue-600 hover:underline flex items-center gap-1">
+              <Download size={12} /> Descargar plantilla de ejemplo
+            </button>
+          </div>
+        )}
       </Modal>
     </div>
   )

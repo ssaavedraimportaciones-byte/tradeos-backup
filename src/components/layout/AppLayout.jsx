@@ -6,6 +6,8 @@ import Header from './Header'
 const TITLES = {
   '/dashboard': 'Dashboard',
   '/shipments': 'Embarques',
+  '/clients':   'Clientes',
+  '/settings':  'Configuración',
 }
 
 function getTitle(pathname) {

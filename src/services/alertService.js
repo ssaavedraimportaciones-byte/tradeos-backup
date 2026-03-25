@@ -28,13 +28,16 @@ export function detectAlerts(shipments, documentsByShipment) {
 
     // --- ALERTA 2: Documentos obligatorios faltantes ---
     const docs = documentsByShipment[ship.id] || []
-    const presentTypes = docs.map(d => d.type)
-    const missingDocs = REQUIRED_DOCS.filter(req => !presentTypes.includes(req))
+    const CRITICAL = ['bl', 'invoice', 'packing_list']
+    const presentTypes = docs
+      .filter(d => d.status === 'yes')
+      .map(d => d.doc_type || d.type)
+    const missingDocs = CRITICAL.filter(req => !presentTypes.includes(req))
 
     if (missingDocs.length > 0) {
       const labels = {
         bl: 'B/L',
-        commercial_invoice: 'Factura Comercial',
+        invoice: 'Factura',
         packing_list: 'Packing List',
       }
       alerts.push({
