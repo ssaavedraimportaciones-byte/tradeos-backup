@@ -119,6 +119,7 @@ export default function ControlTower() {
     transport_mode: 'sea', mbl: '', hbl: '', estimated_date: '', payment_status: 'pending',
   })
   const [creating, setCreating] = useState(false)
+  const [colorPickerId, setColorPickerId] = useState(null)
 
   // Excel import
   const fileRef = useRef(null)
@@ -127,12 +128,17 @@ export default function ControlTower() {
   const [importing, setImporting] = useState(false)
   const [showImportModal, setShowImportModal] = useState(false)
 
-  // Compute statuses
+  // Compute statuses — manual_color overrides auto
   const shipmentsWithStatus = useMemo(() => {
-    return shipments.map(s => ({
-      ...s,
-      _status: computeShipmentStatus(s, docsByShipment[s.id] || []),
-    }))
+    return shipments.map(s => {
+      const auto = computeShipmentStatus(s, docsByShipment[s.id] || [])
+      return {
+        ...s,
+        _status: s.manual_color
+          ? { ...auto, color: s.manual_color, manual: true }
+          : auto,
+      }
+    })
   }, [shipments, docsByShipment])
 
   // Filter
@@ -189,6 +195,11 @@ export default function ControlTower() {
 
   const handleDocsChange = () => {
     refetchDocs()
+  }
+
+  const handleColorOverride = async (id, color) => {
+    setColorPickerId(null)
+    await updateShipment(id, { manual_color: color })
   }
 
   const handleFileChange = (e) => {
@@ -332,9 +343,38 @@ export default function ControlTower() {
                 <tr key={s.id}
                   onClick={() => setSelectedId(s.id)}
                   className={`cursor-pointer transition-colors ${COLOR_ROW[color]} ${selectedId === s.id ? 'ring-1 ring-inset ring-blue-300 bg-blue-50/50' : ''}`}>
-                  {/* Color dot */}
+                  {/* Color dot — click to override */}
                   <td className="px-3 py-2.5">
-                    <div className={`w-2.5 h-2.5 rounded-full ${COLOR_DOT[color]}`} />
+                    <div className="relative">
+                      <button
+                        onClick={e => { e.stopPropagation(); setColorPickerId(p => p === s.id ? null : s.id) }}
+                        title={s.manual_color ? 'Color manual (click para cambiar)' : 'Click para fijar color'}
+                        className={`w-3 h-3 rounded-full ${COLOR_DOT[color]} hover:scale-125 transition-transform ${s.manual_color ? 'ring-2 ring-offset-1 ring-slate-500' : ''}`}
+                      />
+                      {colorPickerId === s.id && (
+                        <>
+                          <div className="fixed inset-0 z-20" onClick={() => setColorPickerId(null)} />
+                          <div className="absolute left-0 top-full mt-1.5 z-30 bg-white border border-slate-200 rounded-xl shadow-lg p-2 flex items-center gap-1.5">
+                            {[
+                              { c: 'red',    cls: 'bg-red-500',   title: 'Rojo' },
+                              { c: 'yellow', cls: 'bg-amber-400', title: 'Amarillo' },
+                              { c: 'green',  cls: 'bg-green-500', title: 'Verde' },
+                            ].map(({ c, cls, title }) => (
+                              <button key={c} title={title}
+                                onClick={e => { e.stopPropagation(); handleColorOverride(s.id, c) }}
+                                className={`w-5 h-5 rounded-full ${cls} transition-transform hover:scale-110 ${color === c && s.manual_color === c ? 'ring-2 ring-offset-1 ring-slate-700' : ''}`}
+                              />
+                            ))}
+                            <div className="w-px h-4 bg-slate-200 mx-0.5" />
+                            <button title="Automático"
+                              onClick={e => { e.stopPropagation(); handleColorOverride(s.id, null) }}
+                              className={`w-5 h-5 rounded-full border-2 text-[9px] font-bold flex items-center justify-center transition-transform hover:scale-110 ${!s.manual_color ? 'border-slate-500 text-slate-600 bg-slate-100' : 'border-slate-300 text-slate-400'}`}>
+                              A
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
                   </td>
                   {/* Client */}
                   <td className="px-3 py-2.5">
