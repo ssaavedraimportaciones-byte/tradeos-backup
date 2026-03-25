@@ -1,95 +1,86 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useEffect, useState, useCallback } from 'react'
 import { supabase } from '../lib/supabase'
-import { useAuth } from '../context/AuthContext'
 
+/**
+ * Documents hook — per shipment (side panel)
+ */
 export function useDocuments(shipmentId) {
-  const { user } = useAuth()
   const [documents, setDocuments] = useState([])
   const [loading, setLoading] = useState(true)
-  const [uploading, setUploading] = useState(false)
 
   const fetch = useCallback(async () => {
     if (!shipmentId) return
-    setLoading(true)
     const { data } = await supabase
-      .from('documents')
-      .select('*')
-      .eq('shipment_id', shipmentId)
-      .order('created_at', { ascending: false })
+      .from('documents').select('*')
+      .eq('shipment_id', shipmentId).order('position')
     setDocuments(data || [])
     setLoading(false)
   }, [shipmentId])
 
   useEffect(() => { fetch() }, [fetch])
 
-  const uploadDocument = async (file, docType) => {
-    setUploading(true)
-    const ext = file.name.split('.').pop()
-    const filePath = `${shipmentId}/${docType}_${Date.now()}.${ext}`
-
-    const { error: uploadError } = await supabase.storage
-      .from('documents')
-      .upload(filePath, file)
-
-    if (uploadError) {
-      setUploading(false)
-      return { error: uploadError }
-    }
-
-    const { data: urlData } = supabase.storage
-      .from('documents')
-      .getPublicUrl(filePath)
-
-    const { data, error } = await supabase
-      .from('documents')
-      .insert({
-        shipment_id: shipmentId,
-        uploaded_by: user.id,
-        name: file.name,
-        type: docType,
-        file_path: filePath,
-        file_url: urlData?.publicUrl || filePath,
-        size_bytes: file.size,
-      })
-      .select()
-      .single()
-
-    if (!error) {
-      setDocuments(prev => [data, ...prev])
-      await supabase.from('comments').insert({
-        shipment_id: shipmentId,
-        user_id: user.id,
-        author_name: user.email,
-        content: `Documento subido: ${file.name}`,
-        event_type: 'document_upload',
-      })
-      await supabase.from('notifications').insert({
-        user_id: user.id,
-        shipment_id: shipmentId,
-        type: 'document_uploaded',
-        message: `Nuevo documento: ${file.name}`,
-      })
-    }
-
-    setUploading(false)
+  const addDocument = async (name, docType = 'custom') => {
+    const maxPos = documents.reduce((max, d) => Math.max(max, d.position), -1)
+    const { data, error } = await supabase.from('documents')
+      .insert({ shipment_id: shipmentId, name, doc_type: docType, position: maxPos + 1 })
+      .select().single()
+    if (!error && data) setDocuments(prev => [...prev, data])
     return { data, error }
   }
 
-  const deleteDocument = async (doc) => {
-    if (doc.file_path) {
-      await supabase.storage.from('documents').remove([doc.file_path])
-    }
-    const { error } = await supabase.from('documents').delete().eq('id', doc.id)
-    if (!error) setDocuments(prev => prev.filter(d => d.id !== doc.id))
+  const updateDocument = async (id, updates) => {
+    const { data, error } = await supabase.from('documents')
+      .update(updates).eq('id', id).select().single()
+    if (!error && data) setDocuments(prev => prev.map(d => d.id === id ? data : d))
+    return { data, error }
+  }
+
+  const deleteDocument = async (id) => {
+    const { error } = await supabase.from('documents').delete().eq('id', id)
+    if (!error) setDocuments(prev => prev.filter(d => d.id !== id))
     return { error }
+  }
+
+  const uploadFile = async (docId, file) => {
+    const path = `${shipmentId}/${docId}-${Date.now()}-${file.name}`
+    const { error: upErr } = await supabase.storage
+      .from('documents').upload(path, file, { upsert: true })
+    if (upErr) return { error: upErr }
+    const { data, error } = await supabase.from('documents')
+      .update({ file_url: path, status: 'yes' }).eq('id', docId).select().single()
+    if (!error && data) setDocuments(prev => prev.map(d => d.id === docId ? data : d))
+    return { data, error }
   }
 
   const getSignedUrl = async (filePath) => {
     const { data, error } = await supabase.storage
-      .from('documents')
-      .createSignedUrl(filePath, 3600) // 1 hora
+      .from('documents').createSignedUrl(filePath, 3600)
     return { url: data?.signedUrl, error }
   }
 
-  return { documents, loading, uploading, uploadDocument, deleteDocument, getSignedUrl, refetch: fetch }
+  return { documents, loading, addDocument, updateDocument, deleteDocument, uploadFile, getSignedUrl, refetch: fetch }
+}
+
+/**
+ * All documents — for Control Tower alert computation
+ */
+export function useAllDocuments() {
+  const [docsByShipment, setDocsByShipment] = useState({})
+  const [loading, setLoading] = useState(true)
+
+  const fetch = useCallback(async () => {
+    const { data } = await supabase
+      .from('documents').select('id, shipment_id, doc_type, status')
+    const grouped = {}
+    for (const doc of (data || [])) {
+      if (!grouped[doc.shipment_id]) grouped[doc.shipment_id] = []
+      grouped[doc.shipment_id].push(doc)
+    }
+    setDocsByShipment(grouped)
+    setLoading(false)
+  }, [])
+
+  useEffect(() => { fetch() }, [fetch])
+
+  return { docsByShipment, loading, refetch: fetch }
 }
